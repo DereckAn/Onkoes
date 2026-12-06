@@ -14,6 +14,7 @@ Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calenda
 |---|---|
 | **TV** | Samsung **UN55C5000** (Dec 2010). 55", 1080p, LED-backlit LCD (no real burn-in risk). Inputs: HDMI on the side panel (to confirm in #9), PC IN (VGA), component/AV, LAN. Rated up to 190 W, so it should be off when nobody's looking. |
 | **Computer** | **ASUS Taichi 21** (2012). Core i5-3317U or i7-3517U, **4 GB RAM soldered**, 128–256 GB SSD, micro-HDMI, Mini-VGA, Wi-Fi + USB Ethernet adapter. |
+| **TV power** | **ESP32 + IR LED** (~$10–15 in parts), powered from the laptop's USB. Acts as the TV remote for the server. |
 
 ### Options compared
 
@@ -25,10 +26,11 @@ Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calenda
 | Local LLM | ❌ (4 GB) | ❌ (4 GB) | ❌ | ✅ small models |
 | Cons | Fan noise, old battery, ~10–30 W | Cost | Second codebase in Swift | Cost |
 
-### Decision: the Taichi 21 drives the TV, the TV's own timer turns it on and off
+### Decision: laptop shows the dashboard and runs the server, an ESP32 turns the TV on and off
 
-- The laptop stays on 24/7 with the app running. When the TV wakes up, the dashboard is already there. That's what makes it "instant", not the framework.
-- The Samsung **On Timer** turns the TV on at a set time **on the laptop's HDMI input**. The **Off Timer** turns it off. No code, no CEC (#12).
+- **Laptop:** shows the dashboard and runs the server. It stays on 24/7, so when the TV wakes up the dashboard is already there. That's what makes it "instant", not the framework.
+- **ESP32 + IR LED:** turns the TV on and off when the server tells it to, and picks the laptop's HDMI input with the remote's input codes (#44–#46). Laptops have no HDMI-CEC, so infrared does the job of the remote.
+- **Until the ESP32 works, and as its fallback:** the Samsung **On Timer** turns the TV on at a set time on the laptop's HDMI input, and the **Off Timer** turns it off (#12).
 - **The hardware stays swappable.** The TV only shows a web page from a local server, so a Raspberry Pi or a mini PC can replace the laptop without code changes.
 
 ### Ruled out
@@ -56,7 +58,9 @@ flowchart LR
       J["Sync task<br/>every 5 min"] --> DB
       R["Review task<br/>DAY_REVIEW_AT"] --> DB
     end
-    TV["Samsung UN55C5000<br/>On/Off Timer"] ---|HDMI| Laptop
+    TV["Samsung UN55C5000"] ---|HDMI| Laptop
+    S -->|"HTTP: on / off / input"| E["ESP32 + IR LED"]
+    E -.->|infrared| TV
     P["Phone<br/>/admin"] -->|HTTP over Tailscale| S
   end
   J -->|ICS| Cal["Google / iCloud / Outlook calendar"]
@@ -73,7 +77,9 @@ flowchart LR
 | **Review task** | At `DAY_REVIEW_AT` builds the day's stats and asks Claude for the end-of-day review. Stored in `DAILY_REVIEW`. |
 | **SQLite** | Single file database on the laptop. Backed up nightly (#16). |
 | **cage + cog** | Shows `/tv` full screen on boot. Nothing else on screen. |
-| **TV timer** | The Samsung's own On/Off Timer powers the TV on the laptop's input. |
+| **TV power task** | At `TV_ON` / `TV_OFF` tells the ESP32 to power the TV on (then switch to `TV_INPUT`) or off. /admin has manual buttons. |
+| **ESP32 + IR LED** | Rust firmware with a tiny HTTP API (`/tv/on`, `/tv/off`, `/tv/input/{n}`). Sends the Samsung remote's IR codes. |
+| **TV timer** | The Samsung's own On/Off Timer. Used until the ESP32 works, then kept as the fallback. |
 | **Tailscale** | Reach the laptop from the phone/Mac anywhere, without opening router ports. |
 
 ---
@@ -92,6 +98,7 @@ flowchart LR
 | Question generation + day review | **Claude API** over `reqwest` | No official Rust SDK, so plain HTTPS to the Messages API with structured outputs (`output_config.format`). Model set by env, default `claude-opus-5-5`. |
 | Tests | `cargo test` | Built in. |
 | Display | Debian 13 + **cage** (one-app Wayland compositor) + **cog** (WPE WebKit kiosk browser) | Much lighter than a desktop + Chromium. Chromium in cage is the fallback. |
+| TV power | **ESP32** firmware in Rust (esp-rs: `esp-idf-svc`, RMT peripheral for IR), flashed with `espflash` | Infrared works on any TV, no HDMI-CEC needed. Same language as the server. |
 | Ops | systemd, Tailscale, GitHub Actions builds the binary, `deploy.sh` copies it | Nothing compiles on the laptop. No Docker. |
 
 **Updating the TV:** htmx polls `/tv/panels` every 30 s and swaps in fresh HTML. A failed request keeps the old content. Switch to Server-Sent Events only if 30 s ever feels slow (e.g. for remote-control reactions, #31).
@@ -117,6 +124,8 @@ src/
   srs.rs             # rs-fsrs wrapper, due queue
   review.rs          # end-of-day stats + summary
   claude.rs          # Messages API via reqwest
+  tv_power.rs        # TV on/off schedule, calls the ESP32
+firmware/            # ESP32 IR blaster (separate Cargo project, esp-rs)
 templates/           # askama HTML
 static/              # htmx.min.js, app.css
 migrations/          # sqlx SQL migrations
@@ -266,8 +275,12 @@ All settings come from environment variables (`/etc/onkoes.env` on the laptop, `
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | card generation, day review |
 | `DAY_REVIEW_AT` | `22:00` | end-of-day review |
 | `STUDY_ROTATE_MIN` / `STUDY_REVEAL_SEC` / `STUDY_NEW_PER_DAY` | `10` / `20` / `10` | study rotation |
+| `TV_IR_URL` | `http://onkoes-ir.local` | TV power task |
+| `TV_IR_TOKEN` | — | TV power task (shared with the ESP32) |
+| `TV_ON` / `TV_OFF` | `06:30` / `23:00` | TV power task |
+| `TV_INPUT` | `2` | HDMI input the laptop is on |
 
-TV on/off times live in the TV's own timer menu, not here. Secrets never go in the repo or in any `/tv` response.
+The ESP32's Wi-Fi credentials and token live in a config file in `firmware/` that isn't committed. Secrets never go in the repo or in any `/tv` response.
 
 ---
 
@@ -275,7 +288,8 @@ TV on/off times live in the TV's own timer menu, not here. Secrets never go in t
 
 - **Server:** systemd unit runs `/opt/onkoes/onkoes` on port 8080, restarts on failure. Migrations run at startup.
 - **Display:** systemd starts `cage -- cog http://localhost:8080/tv` on boot. Cursor hidden, screen blanking off.
-- **TV power:** Samsung On Timer (source = the laptop's HDMI input) and Off Timer. The laptop stays on 24/7.
+- **TV power:** the server's TV power task tells the ESP32 to send IR codes (on → laptop input, off). The Samsung On/Off Timer stays set as the fallback. The laptop stays on 24/7.
+- **ESP32:** firmware built and flashed from the Mac with `espflash`. Powered from the laptop's USB, placed with a clear line of sight to the TV's IR sensor.
 - **Build:** GitHub Actions runs fmt, clippy and tests on every PR and builds the release binary on main. Nothing compiles on the laptop.
 - **Deploy:** `./scripts/deploy.sh` → download the latest main binary → copy over Tailscale → back up the DB → swap the binary → restart. The previous binary stays for rollback.
 - **Backups:** nightly `sqlite3 .backup`, keep 14, copy off the laptop (#16). Restore steps go here once written.
@@ -294,9 +308,9 @@ Milestones are phases. Each epic is a parent issue with sub-issues. Live status:
 | **M1 · Day view MVP** | Clock, hour-by-hour timeline from my calendar, now/next. | [#5 TV day view](https://github.com/DereckAn/onkoes/issues/5) |
 | **M2 · Tasks, routine & daily review** | Tasks from my phone, projects, "doing now" timer, backups, weekly routine blocks, notes on what I did, end-of-day review. | [#6 Tasks and projects](https://github.com/DereckAn/onkoes/issues/6), [#35 Routine blocks and daily review](https://github.com/DereckAn/onkoes/issues/35), [#34 Design update](https://github.com/DereckAn/onkoes/issues/34) |
 | **M3 · Study & recall** | Spaced-repetition questions on the TV, generated from my notes. | [#7 Study questions](https://github.com/DereckAn/onkoes/issues/7) |
-| **M4 · Polish** | Remote control, night mode. | [#8 Remote and polish](https://github.com/DereckAn/onkoes/issues/8) |
+| **M4 · Polish** | Remote control, night mode, ESP32 turns the TV on/off. | [#8 Remote and polish](https://github.com/DereckAn/onkoes/issues/8), ESP32 issues #44–#46 under [#3 TV + kiosk laptop](https://github.com/DereckAn/onkoes/issues/3) |
 
-**Suggested order:** #9 (check TV + laptop, get the cable) → #13 → #14 → #17 → #18 on the Mac → #10 → #11 → #12 → #15 → rest of M1 → M2 → M3 → M4.
+**Suggested order:** #9 (check TV + laptop, get the cable) → #13 → #14 → #17 → #18 on the Mac → #10 → #11 → #12 → #15 → rest of M1 → M2 → M3 → M4. The ESP32 (#44 → #45 → #46) can move earlier any time: the TV timer covers on/off until then.
 
 ---
 
@@ -306,6 +320,7 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-05 | TV on/off and input by an ESP32 + IR LED driven by the server (supersedes the TV timer as the main switch; the timer stays as fallback) | The server knows my schedule; IR works without HDMI-CEC; Rust firmware is more practice | #42 |
 | 2026-12-05 | No local LLM; use the Claude API | 4 GB RAM; Claude costs ~$1–3/month here; Ollama on my Mac later if wanted | #42 |
 | 2026-12-05 | GPUI not used | Needs Vulkan; the Intel HD 4000 only has incomplete Vulkan 1.0 on Linux | #42 |
 | 2026-12-05 | rs-fsrs for spaced repetition (supersedes ts-fsrs) | Same FSRS algorithm, in Rust | #42 |
