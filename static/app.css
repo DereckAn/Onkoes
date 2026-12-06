@@ -1,0 +1,27 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0d10;
+  --fg: #e8eaed;
+  --muted: #9aa0a6;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, sans-serif;
+  font-size: 18px;
+}
+
+main { padding: 1.5rem; }
+p { color: var(--muted); }
+
+/* TV: 10-foot UI. 5% safe margins for overscan, nothing under ~28px. */
+.tv {
+  font-size: 32px;
+  overflow: hidden;
+}
+.tv main { padding: 5vh 5vw; }
+.tv h1 { font-size: 4em; margin: 0; }

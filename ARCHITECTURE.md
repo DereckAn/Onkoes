@@ -106,15 +106,16 @@ flowchart LR
 
 ---
 
-## 4. Planned code layout
+## 4. Code layout
 
-Planned. Update this when #13 lands.
+**Today (#13):** everything is in `src/main.rs`: env config, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and one router test. Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file. htmx gets vendored into `static/` when the first page needs it (#20).
+
+**Planned:** split `main.rs` into modules as features land:
 
 ```
 Cargo.toml
 src/
   main.rs            # config, migrations, start server + background tasks
-  config.rs          # env settings
   db.rs              # sqlx pool + queries
   routes/tv.rs       # /tv, /tv/panels
   routes/admin.rs    # phone pages + write routes (PIN cookie)
@@ -125,9 +126,9 @@ src/
   claude.rs          # Messages API via reqwest
   tv_power.rs        # TV on/off schedule, calls the ESP32
 firmware/            # ESP32 IR blaster (separate Cargo project, esp-rs)
-templates/           # askama HTML
-static/              # htmx.min.js, app.css
-migrations/          # sqlx SQL migrations
+templates/           # askama HTML (base.html, tv.html, admin.html today)
+static/              # app.css today; htmx.min.js from #20
+migrations/          # sqlx SQL migrations, embedded and run at startup
 deploy/
   onkoes.service     # systemd unit for the server
   kiosk.service      # cage + cog on boot
