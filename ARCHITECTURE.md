@@ -1,6 +1,6 @@
 # calenDAr — Architecture
 
-calenDAr turns an old TV into a wall dashboard for my day: an hour-by-hour calendar, my daily routine blocks (Rust, piano, reading, projects, gym, games), my tasks and projects, what I'm doing right now, and questions about what I'm studying, scheduled so I remember them. At night it reviews the day: what I did and learned in each block, and whether I'm advancing or wasting time. Think Skylight Calendar, plus tasks, time tracking, spaced repetition and a daily review.
+calenDAr turns an old TV into a wall dashboard for my day: an hour-by-hour calendar, my daily routine blocks (Rust, piano, reading, projects, gym, games), my tasks and projects, what I'm doing right now, and questions about what I'm studying, scheduled so I remember them. I plan my days in calenDAr itself, from my phone or laptop: tasks for today, this week or this month, and Claude suggests where they fit. At night it reviews the day: what I did and learned in each block, and whether I'm advancing or wasting time. Think Skylight Calendar, plus tasks, AI planning, time tracking, spaced repetition and a daily review. Syncing a Google/iCloud/Outlook calendar is optional.
 
 > **Living document.** Change it in the same PR as the code it describes. Status of the work lives on the [Project board](https://github.com/users/DereckAn/projects/10). This file holds the design and the decisions. See [How this document is maintained](#how-this-document-is-maintained).
 
@@ -71,7 +71,7 @@ flowchart LR
 | Piece | Job |
 |---|---|
 | **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Clock, date and the red now-line run from the laptop's clock in a small inline script; htmx refreshes the data panels from `/tv/panels` every 30 s. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
-| **/admin** | Phone pages behind a PIN. Edit tasks, projects, routine, topics, cards. Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
+| **/admin** | Phone and laptop pages behind a PIN. Edit tasks, projects, routine, topics, cards. Plan views for the day, week and month, with "Plan my day / week / month" (Claude suggests, I accept). Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
 | **/api** | Write routes for the phone (admin cookie required) and `/api/health`. |
 | **Sync task** | Background tokio task. Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
 | **Review task** | At `DAY_REVIEW_AT` builds the day's stats and asks Claude for the end-of-day review. Stored in `DAILY_REVIEW`. |
@@ -94,7 +94,7 @@ flowchart LR
 | HTTP client | **reqwest** (rustls TLS) | Calendar feeds and the Claude API. No OpenSSL to install on the laptop. |
 | Calendar | **ICS feeds** via the `icalendar` crate (parser + recurrence, built on `rrule`) and `chrono-tz` | Works with Google, iCloud and Outlook through a private URL. No OAuth. Read-only, which is all the TV needs. |
 | Spaced repetition | **rs-fsrs** | FSRS, the modern scheduler used by Anki. Don't write our own. |
-| Question generation + day review | **Claude API** over `reqwest` | No official Rust SDK, so plain HTTPS to the Messages API with structured outputs (`output_config.format`). Model set by env, default `claude-opus-5-5`. |
+| AI: planning, question generation, day review | **Claude API** over `reqwest` | No official Rust SDK, so plain HTTPS to the Messages API with structured outputs (`output_config.format`). Model set by env, default `claude-opus-5-5`. |
 | Tests | `cargo test` | Built in. |
 | Display | Debian 13 + **cage** (one-app Wayland compositor) + **cog** (WPE WebKit kiosk browser) | Much lighter than a desktop + Chromium. Chromium in cage is the fallback. |
 | TV power | **ESP32** firmware in Rust (esp-rs: `esp-idf-svc`, RMT peripheral for IR), flashed with `espflash` | Infrared works on any TV, no HDMI-CEC needed. Same language as the server. |
@@ -123,7 +123,8 @@ src/
   routine.rs         # today's blocks from the weekly routine
   srs.rs             # rs-fsrs wrapper, due queue
   review.rs          # end-of-day stats + summary
-  claude.rs          # Messages API via reqwest
+  planner.rs         # AI day/week/month suggestions + their checks
+  claude.rs          # Messages API via reqwest (first used by the planner, #58)
   tv_power.rs        # TV on/off schedule, calls the ESP32
 firmware/            # ESP32 IR blaster (separate Cargo project, esp-rs)
 templates/           # askama HTML (base.html, tv.html, admin.html today)
@@ -189,6 +190,8 @@ erDiagram
     date due_date
     datetime scheduled_start
     int duration_min
+    text horizon
+    date horizon_date
     text status
     datetime done_at
   }
@@ -231,6 +234,8 @@ erDiagram
 ```
 
 - `TASK.status`: `todo` | `doing` | `done`.
+- `TASK.horizon`: `today` | `week` | `month` | `someday`; `horizon_date` is that day, or the week's / month's first day. `duration_min` is the estimate, and the length once scheduled.
+- One-off appointments ("Dentist 16:00") are tasks with a `scheduled_start`: no separate table for my own events.
 - "Doing now" = the one `TIME_ENTRY` with no `ended_at`. It belongs to a task **or** a routine block (exactly one of `task_id` / `block_id`).
 - `ROUTINE_BLOCK` is a weekly template: fixed start time and duration on chosen weekdays (`weekdays` like `mon,tue,wed`). Today's blocks are computed from it, not stored per day. A block can link to one project (several "Projects" blocks are fine) or one study topic.
 - `DAILY_NOTE` is what I write after a block or task: what I did / learned. Skipped blocks have no time entry.
@@ -254,6 +259,8 @@ Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
 **Study review.** Cards rotate all day, also during calendar events and routine blocks. Pick the next due card (overdue first, then new up to the daily limit) → TV shows the question → reveals the answer after N s → I rate it on the phone (or with a remote, #31) → rs-fsrs computes the next due date → `REVIEW_LOG` row → TV moves on.
 
+**AI day plan.** "Plan my day" → server sends Claude today's and overdue open tasks (estimate, deadline, project), routine blocks, scheduled tasks, calendar events, the day range and the current time → Claude returns suggestions as structured JSON (task, start, length, reason) → server drops any that overlap fixed items, fall outside the day or are in the past → drafts on the day view → I accept, edit or reject each → only accepted ones set `scheduled_start`. "Plan my week / month" works the same way but assigns tasks to days, or goals to weeks (`horizon_date`).
+
 **Card generation.** Paste notes in `/admin` → server calls Claude for Q/A drafts as structured JSON → I approve/edit each → only approved cards are saved.
 
 ---
@@ -271,8 +278,8 @@ All settings come from environment variables (`/etc/calendar.env` on the laptop,
 | `DAY_START` / `DAY_END` | `06:00` / `23:00` | timeline range |
 | `ADMIN_PIN` | — | `/admin` login |
 | `SESSION_SECRET` | — | signing the admin cookie |
-| `ANTHROPIC_API_KEY` | — | card generation, day review (server only) |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | card generation, day review |
+| `ANTHROPIC_API_KEY` | — | AI planner, card generation, day review (server only) |
+| `ANTHROPIC_MODEL` | `claude-opus-5-5` | AI planner, card generation, day review |
 | `DAY_REVIEW_AT` | `22:00` | end-of-day review |
 | `STUDY_ROTATE_MIN` / `STUDY_REVEAL_SEC` / `STUDY_NEW_PER_DAY` | `10` / `20` / `10` | study rotation |
 | `TV_IR_URL` | `http://calendar-ir.local` | TV power task |
@@ -306,7 +313,7 @@ Milestones are phases. Each epic is a parent issue with sub-issues. Live status:
 |---|---|---|
 | **M0 · Foundations** | TV shows the page from the laptop on its own schedule. Repo, CI and deploy work. | [#3 TV + kiosk laptop](https://github.com/DereckAn/calenDAr/issues/3), [#4 App skeleton, CI, deploy](https://github.com/DereckAn/calenDAr/issues/4), [#2 This document](https://github.com/DereckAn/calenDAr/issues/2), [#42 Rust + Taichi switch](https://github.com/DereckAn/calenDAr/issues/42) |
 | **M1 · Day view MVP** | Clock, hour-by-hour timeline from my calendar, now/next. | [#5 TV day view](https://github.com/DereckAn/calenDAr/issues/5) |
-| **M2 · Tasks, routine & daily review** | Tasks from my phone, projects, "doing now" timer, backups, weekly routine blocks, notes on what I did, end-of-day review. | [#6 Tasks and projects](https://github.com/DereckAn/calenDAr/issues/6), [#35 Routine blocks and daily review](https://github.com/DereckAn/calenDAr/issues/35), [#34 Design update](https://github.com/DereckAn/calenDAr/issues/34) |
+| **M2 · Tasks, routine, planning & daily review** | Tasks from my phone or laptop, projects, "doing now" timer, backups, weekly routine blocks, day/week/month planning with AI suggestions, notes on what I did, end-of-day review. | [#6 Tasks and projects](https://github.com/DereckAn/calenDAr/issues/6), [#35 Routine blocks and daily review](https://github.com/DereckAn/calenDAr/issues/35), [#34 Design update](https://github.com/DereckAn/calenDAr/issues/34), [#56 Plan my days with AI](https://github.com/DereckAn/calenDAr/issues/56), [#55 Planner design](https://github.com/DereckAn/calenDAr/issues/55) |
 | **M3 · Study & recall** | Spaced-repetition questions on the TV, generated from my notes. | [#7 Study questions](https://github.com/DereckAn/calenDAr/issues/7) |
 | **M4 · Polish** | Remote control, night mode, ESP32 turns the TV on/off. | [#8 Remote and polish](https://github.com/DereckAn/calenDAr/issues/8), ESP32 issues #44–#46 under [#3 TV + kiosk laptop](https://github.com/DereckAn/calenDAr/issues/3) |
 
@@ -320,6 +327,9 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-06 | AI planning suggests, I decide: every suggestion is a draft I accept, edit or reject; the server checks suggestions before showing them | My schedule stays mine; a bad suggestion can't silently overwrite the day | #55 |
+| 2026-12-06 | One-off appointments are tasks with a time, not a separate events table | One concept to edit and plan; the TV draws scheduled tasks on the timeline | #55 |
+| 2026-12-06 | calenDAr is the main planner; Google/iCloud/Outlook sync is optional (off when `CALENDAR_ICS_URLS` is empty) | I want to plan my days myself, from phone or laptop, with AI help | #55 |
 | 2026-12-06 | Events cached as one row per occurrence in Unix seconds; recurrence expanded at sync time for yesterday–tomorrow | The TV only shows today; plain integers make the today query and offline use trivial | #18 |
 | 2026-12-06 | TV clock and timeline in 24-hour format; clock runs in the browser from the laptop's time | Compact and unambiguous from across the room; no server round trip each minute | #17 |
 | 2026-12-06 | Project renamed Onkoes → **calenDAr**; lowercase `calendar` for the binary, package, paths and hostnames | calenDAr is the real name; lowercase is the norm for Linux commands and Cargo packages | #51 |
