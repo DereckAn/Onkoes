@@ -6,43 +6,44 @@ Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calenda
 
 ---
 
-## 1. Hardware decision
+## 1. Hardware
+
+### What I have
+
+| | Details |
+|---|---|
+| **TV** | Samsung **UN55C5000** (Dec 2010). 55", 1080p, LED-backlit LCD (no real burn-in risk). Inputs: HDMI on the side panel (to confirm in #9), PC IN (VGA), component/AV, LAN. Rated up to 190 W, so it should be off when nobody's looking. |
+| **Computer** | **ASUS Taichi 21** (2012). Core i5-3317U or i7-3517U, **4 GB RAM soldered**, 128–256 GB SSD, micro-HDMI, Mini-VGA, Wi-Fi + USB Ethernet adapter. |
+| **TV power** | **ESP32 + IR LED** (~$10–15 in parts), powered from the laptop's USB. Acts as the TV remote for the server. |
 
 ### Options compared
 
-| | **Raspberry Pi 5 (4 GB)** ✅ | Apple TV 4K | Mini PC (Intel N100) | Fire TV Stick + kiosk browser |
+| | **ASUS Taichi 21** ✅ | Raspberry Pi 5 4 GB (fallback) | Apple TV (owned) | Mini PC, Intel N150 16 GB |
 |---|---|---|---|---|
-| Runs the app as a web page | Yes (Chromium kiosk) | **No.** tvOS has no browser or web view | Yes | Yes |
-| Can also host the server + DB | Yes | No | Yes | No |
-| What I'd have to build | 1 web app | A native Swift/tvOS app **plus** a server somewhere else | 1 web app | 1 web app + a server somewhere else |
-| Turn TV on/off, use TV remote (HDMI-CEC) | Yes (`cec-ctl`) | TV remote yes; my code can't control the TV | Usually **no** CEC on PC HDMI ports | Partly |
-| Power draw | ~3–7 W | ~2–5 W | ~6–15 W | ~2–4 W |
-| Rough cost (check before buying) | ~$100–130 for a full kit | ~$130 + $99/yr Apple Developer account (or reinstall every 7 days) | ~$150–200 | ~$30–50 |
-| Cons | microSD can wear out (backups, #16); slow builds | Most work, least control | Overkill, no CEC | Locked down, needs another always-on machine |
+| Cost | **$0**, already owned (+ ~$8 cable) | ~$160 with parts (Dec 2026 prices) | $0 + $99/yr developer account | ~$285–350 |
+| Runs the server + kiosk | ✅ | ✅ | ❌ needs a native tvOS app **and** a server elsewhere | ✅ |
+| Turns TV on/off (HDMI-CEC) | ❌ → use the TV's timer | ✅ | ✅ | ❌ |
+| Local LLM | ❌ (4 GB) | ❌ (4 GB) | ❌ | ✅ small models |
+| Cons | Fan noise, old battery, ~10–30 W | Cost | Second codebase in Swift | Cost |
 
-### Decision: Raspberry Pi 5 running a web app in a kiosk browser
+### Decision: laptop shows the dashboard and runs the server, an ESP32 turns the TV on and off
 
-- One codebase (a web app) and one box: the Pi hosts the server and the database and shows the page on the TV.
-- The phone talks to the same server for editing (`/admin`). No app store, no native app.
-- HDMI-CEC lets the Pi turn the TV on/off on a schedule and read the TV remote's buttons (#12, #31).
-- **The hardware can be swapped.** The TV only opens a URL, so a mini PC, an old laptop or a Fire TV stick can replace the Pi later without changing the app.
+- **Laptop:** shows the dashboard and runs the server. It stays on 24/7, so when the TV wakes up the dashboard is already there. That's what makes it "instant", not the framework.
+- **ESP32 + IR LED:** turns the TV on and off when the server tells it to, and picks the laptop's HDMI input with the remote's input codes (#44–#46). Laptops have no HDMI-CEC, so infrared does the job of the remote.
+- **Until the ESP32 works, and as its fallback:** the Samsung **On Timer** turns the TV on at a set time on the laptop's HDMI input, and the **Off Timer** turns it off (#12).
+- **The hardware stays swappable.** The TV only shows a web page from a local server, so a Raspberry Pi or a mini PC can replace the laptop without code changes.
 
-### Shopping list ([#9](https://github.com/DereckAn/onkoes/issues/9))
+### Ruled out
 
-- Raspberry Pi 5, 4 GB (8 GB isn't needed)
-- Official 27 W USB-C power supply (weaker supplies cause random crashes)
-- Case with active cooler (Chromium runs all day)
-- 64 GB A2 microSD card (or an NVMe HAT + small SSD for durability)
-- Micro-HDMI → HDMI cable (the Pi 5 has micro-HDMI ports)
+- **Replacing the TV's firmware.** SamyGO, the Samsung TV hacking project, roots C-series models with *Internet@TV*; the C5000 is the non-smart model. Even rooted, a 2010 chip can't run a modern browser or UI. Risk of bricking the TV.
+- **Apple TV.** tvOS has no browser or web view, so it would need a native Swift app plus a server somewhere else. Possible later as an extra screen.
+- **Local LLM on this hardware.** 4 GB RAM. Claude API costs ~$1–3/month for this app. If I want local models later: Ollama on my Mac.
 
-### Check the TV first
+### Before relying on the laptop (#9, #10)
 
-1. **Has HDMI?** Use it. Most TVs made after ~2008 do.
-2. **No HDMI (composite/AV only)?** Add an HDMI→AV converter box (~$15). Expect 480i: design for big text (the 10-foot UI already does).
-3. **HDMI-CEC** is often off by default and has a brand name: Samsung *Anynet+*, LG *SimpLink*, Sony *Bravia Sync*, Philips *EasyLink*. Turn it on.
-4. Note the native resolution (720p / 1080p). The layout targets 1080p and scales down.
-
-Record the result under [Decisions](#9-decisions-log).
+- **Battery:** check for swelling (bulging case, lifted trackpad, lid not closing flat). Swollen → remove or replace before running 24/7.
+- **Lid closed:** Linux set to ignore the lid switch; built-in screens off, HDMI only.
+- **Fan:** clean it; it runs all day.
 
 ---
 
@@ -51,15 +52,16 @@ Record the result under [Decisions](#9-decisions-log).
 ```mermaid
 flowchart LR
   subgraph Home["Home network / Tailscale"]
-    subgraph Pi["Raspberry Pi 5"]
-      K["Chromium kiosk<br/>/tv"] -->|poll every 30 s| S
-      S["Next.js server<br/>(/tv, /admin, /api)"] --> DB[(SQLite<br/>data/onkoes.db)]
-      J["Sync job<br/>every 5 min"] --> DB
-      R["Review job<br/>DAY_REVIEW_AT"] --> DB
-      C["cec-client<br/>(TV remote, on/off)"] --> S
+    subgraph Laptop["ASUS Taichi 21 (Debian)"]
+      K["cog kiosk<br/>/tv"] -->|htmx poll every 30 s| S
+      S["onkoes (Rust binary)<br/>/tv, /admin, /api"] --> DB[(SQLite<br/>data/onkoes.db)]
+      J["Sync task<br/>every 5 min"] --> DB
+      R["Review task<br/>DAY_REVIEW_AT"] --> DB
     end
-    TV["Old TV"] ---|HDMI + CEC| Pi
-    P["Phone<br/>/admin"] -->|HTTPS over Tailscale| S
+    TV["Samsung UN55C5000"] ---|HDMI| Laptop
+    S -->|"HTTP: on / off / input"| E["ESP32 + IR LED"]
+    E -.->|infrared| TV
+    P["Phone<br/>/admin"] -->|HTTP over Tailscale| S
   end
   J -->|ICS| Cal["Google / iCloud / Outlook calendar"]
   S -->|card generation| AI["Claude API"]
@@ -68,14 +70,17 @@ flowchart LR
 
 | Piece | Job |
 |---|---|
-| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Polls `/api/tv`. |
-| **/admin** | Phone web app behind a PIN. Edit tasks, projects, routine, topics, cards. Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
-| **/api** | JSON routes. `/api/tv` returns everything the TV needs in one response. Write routes need the admin cookie. |
-| **Sync job** | Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
-| **Review job** | At `DAY_REVIEW_AT` builds the day's stats and asks Claude for the end-of-day review. Stored in `DAILY_REVIEW`. |
-| **SQLite** | Single file database on the Pi. Backed up nightly (#16). |
-| **cec-client** | Turns the TV on/off on a schedule. Forwards TV remote keys to the app. |
-| **Tailscale** | Reach the Pi from the phone/laptop anywhere, without opening router ports. |
+| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. htmx refreshes its panels from `/tv/panels` every 30 s. |
+| **/admin** | Phone pages behind a PIN. Edit tasks, projects, routine, topics, cards. Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
+| **/api** | Write routes for the phone (admin cookie required) and `/api/health`. |
+| **Sync task** | Background tokio task. Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
+| **Review task** | At `DAY_REVIEW_AT` builds the day's stats and asks Claude for the end-of-day review. Stored in `DAILY_REVIEW`. |
+| **SQLite** | Single file database on the laptop. Backed up nightly (#16). |
+| **cage + cog** | Shows `/tv` full screen on boot. Nothing else on screen. |
+| **TV power task** | At `TV_ON` / `TV_OFF` tells the ESP32 to power the TV on (then switch to `TV_INPUT`) or off. /admin has manual buttons. |
+| **ESP32 + IR LED** | Rust firmware with a tiny HTTP API (`/tv/on`, `/tv/off`, `/tv/input/{n}`). Sends the Samsung remote's IR codes. |
+| **TV timer** | The Samsung's own On/Off Timer. Used until the ESP32 works, then kept as the fallback. |
+| **Tailscale** | Reach the laptop from the phone/Mac anywhere, without opening router ports. |
 
 ---
 
@@ -83,17 +88,22 @@ flowchart LR
 
 | Layer | Choice | Why |
 |---|---|---|
-| App | **Next.js** (App Router, TypeScript) | One project for the TV page, phone page and API. Already familiar from earlier projects. |
-| Styling | Tailwind CSS | Fast to build big, high-contrast TV layouts. |
-| DB | **SQLite** + Drizzle ORM (better-sqlite3) | One user, one box: no database server to run. A single file is easy to back up. |
-| Calendar | **ICS feeds** via node-ical | Works with Google, iCloud and Outlook through a private URL. No OAuth. Read-only, which is all the TV needs. |
-| Spaced repetition | **ts-fsrs** | FSRS is the modern, well-tested scheduler (used by Anki). Don't write our own. |
-| Question generation | **Claude API** (`@anthropic-ai/sdk`) | Turns notes into question/answer drafts. Model set by env, default `claude-opus-5-5`. |
-| Tests | Vitest | One runner for unit tests. |
-| Display | Chromium `--kiosk` on Raspberry Pi OS (64-bit, desktop) | Full screen, auto-start, no keyboard needed. |
-| Ops | systemd, Tailscale, a `deploy.sh` over SSH | Few moving parts. No Docker unless it earns its place. |
+| Language | **Rust** | One small, fast binary that fits easily in 4 GB. It's what I'm studying, so the project is practice too. |
+| Server | **tokio + axum** | Serves the TV page, the phone pages and the API from one process. Runs background tasks (sync, review). |
+| Pages | **askama** templates + **htmx** + plain CSS | Server-rendered HTML, a tiny vendored JS file, no frontend framework or build step. |
+| DB | **SQLite** via **sqlx** | One user, one box: no database server. Migrations run at startup. A single file is easy to back up. |
+| HTTP client | **reqwest** | Calendar feeds and the Claude API. |
+| Calendar | **ICS feeds** via the `icalendar` + `rrule` crates | Works with Google, iCloud and Outlook through a private URL. No OAuth. Read-only, which is all the TV needs. |
+| Spaced repetition | **rs-fsrs** | FSRS, the modern scheduler used by Anki. Don't write our own. |
+| Question generation + day review | **Claude API** over `reqwest` | No official Rust SDK, so plain HTTPS to the Messages API with structured outputs (`output_config.format`). Model set by env, default `claude-opus-5-5`. |
+| Tests | `cargo test` | Built in. |
+| Display | Debian 13 + **cage** (one-app Wayland compositor) + **cog** (WPE WebKit kiosk browser) | Much lighter than a desktop + Chromium. Chromium in cage is the fallback. |
+| TV power | **ESP32** firmware in Rust (esp-rs: `esp-idf-svc`, RMT peripheral for IR), flashed with `espflash` | Infrared works on any TV, no HDMI-CEC needed. Same language as the server. |
+| Ops | systemd, Tailscale, GitHub Actions builds the binary, `deploy.sh` copies it | Nothing compiles on the laptop. No Docker. |
 
-**Updating the TV:** the page polls `/api/tv` every 30 s. That's simple and enough for one screen. Switch to Server-Sent Events only if 30 s ever feels slow (e.g. for remote-control reactions, #31).
+**Updating the TV:** htmx polls `/tv/panels` every 30 s and swaps in fresh HTML. A failed request keeps the old content. Switch to Server-Sent Events only if 30 s ever feels slow (e.g. for remote-control reactions, #31).
+
+**Considered, not used now:** GPUI (needs Vulkan; the Taichi's Intel HD 4000 only has incomplete Vulkan 1.0 support on Linux), Tauri (could wrap the same pages later), Next.js (too heavy for 4 GB).
 
 ---
 
@@ -102,24 +112,28 @@ flowchart LR
 Planned. Update this when #13 lands.
 
 ```
-app/
-  tv/page.tsx            # the TV screen
-  admin/                 # phone pages (tasks, projects, study, review)
-  api/tv/route.ts        # one JSON payload for the TV
-  api/...                # write routes (admin cookie required)
-lib/
-  db/schema.ts           # Drizzle tables
-  calendar.ts            # ICS fetch + parse + store
-  srs.ts                 # ts-fsrs wrapper, due queue
-  routine.ts             # today's blocks from the weekly routine
-  review.ts              # end-of-day stats + summary
-  claude.ts              # card generation, day summary
+Cargo.toml
+src/
+  main.rs            # config, migrations, start server + background tasks
+  config.rs          # env settings
+  db.rs              # sqlx pool + queries
+  routes/tv.rs       # /tv, /tv/panels
+  routes/admin.rs    # phone pages + write routes (PIN cookie)
+  calendar.rs        # ICS fetch, parse, store
+  routine.rs         # today's blocks from the weekly routine
+  srs.rs             # rs-fsrs wrapper, due queue
+  review.rs          # end-of-day stats + summary
+  claude.rs          # Messages API via reqwest
+  tv_power.rs        # TV on/off schedule, calls the ESP32
+firmware/            # ESP32 IR blaster (separate Cargo project, esp-rs)
+templates/           # askama HTML
+static/              # htmx.min.js, app.css
+migrations/          # sqlx SQL migrations
 deploy/
-  onkoes.service         # systemd unit for the server
-  kiosk.desktop          # Chromium autostart
-  cec-*.timer            # TV on/off
-scripts/deploy.sh        # ship main to the Pi
-data/                    # SQLite file + backups (gitignored)
+  onkoes.service     # systemd unit for the server
+  kiosk.service      # cage + cog on boot
+scripts/deploy.sh    # ship the CI binary to the laptop
+data/                # SQLite file + backups (gitignored)
 ```
 
 ---
@@ -222,7 +236,7 @@ erDiagram
 - `DAILY_NOTE` is what I write after a block or task: what I did / learned. Skipped blocks have no time entry.
 - `DAILY_REVIEW` is one row per day: the stats used and Claude's summary. Regenerating overwrites it.
 - `EVENT` is a cache of the ICS feeds, rebuilt on each sync. Never edited by hand.
-- `CARD.fsrs_state` holds the ts-fsrs fields (stability, difficulty, reps, lapses, state).
+- `CARD.fsrs_state` holds the FSRS fields (stability, difficulty, reps, lapses, state).
 
 Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
@@ -230,48 +244,57 @@ Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
 ## 6. Key flows
 
-**TV refresh.** Kiosk loads `/tv` → every 30 s `GET /api/tv` → `{ now, events[], tasks[], projects[], doingNow, studyCard }`. If a request fails, keep the last data and show a "stale since hh:mm" badge. Full reload nightly.
+**TV refresh.** Kiosk loads `/tv` → every 30 s htmx requests `/tv/panels` (clock, timeline, now/next, tasks, projects, doing now, study card) and swaps it in. If a request fails, the old panels stay and a "stale since hh:mm" badge appears. Full reload nightly.
 
 **Calendar sync.** Every 5 min: fetch each `CALENDAR_ICS_URLS` entry → expand recurring events for today ± 1 day → replace rows in `EVENT`. A failed fetch keeps the old rows.
 
 **Routine block.** Today's blocks come from `ROUTINE_BLOCK` for this weekday and are drawn on the timeline beside calendar events → I tap Start on the phone (opens a `TIME_ENTRY`) → TV shows it as "doing now" with a timer → I stop it, or its time ends → the phone asks "What did you do / learn?" → `DAILY_NOTE`.
 
-**End-of-day review.** At `DAY_REVIEW_AT` the review job collects, per block and task: planned vs actual minutes, skipped blocks, notes, tasks done, and for study blocks the cards reviewed and retention for their topic → sends that to Claude → gets one line per block plus an honest overall verdict (advancing or wasting time) → `DAILY_REVIEW` → TV shows it for the rest of the evening, `/admin/history` keeps every day. With no API key it still shows the stats.
+**End-of-day review.** At `DAY_REVIEW_AT` the review task collects, per block and task: planned vs actual minutes, skipped blocks, notes, tasks done, and for study blocks the cards reviewed and retention for their topic → sends that to Claude → gets one line per block plus an honest overall verdict (advancing or wasting time) → `DAILY_REVIEW` → TV shows it for the rest of the evening, `/admin/history` keeps every day. With no API key it still shows the stats.
 
-**Study review.** Cards rotate all day, also during calendar events and routine blocks. Pick the next due card (overdue first, then new up to the daily limit) → TV shows the question → reveals the answer after N s → I rate it on the phone (or TV remote) → ts-fsrs computes the next due date → `REVIEW_LOG` row → TV moves on.
+**Study review.** Cards rotate all day, also during calendar events and routine blocks. Pick the next due card (overdue first, then new up to the daily limit) → TV shows the question → reveals the answer after N s → I rate it on the phone (or with a remote, #31) → rs-fsrs computes the next due date → `REVIEW_LOG` row → TV moves on.
 
-**Card generation.** Paste notes in `/admin` → server calls Claude for Q/A drafts as JSON → I approve/edit each → only approved cards are saved.
+**Card generation.** Paste notes in `/admin` → server calls Claude for Q/A drafts as structured JSON → I approve/edit each → only approved cards are saved.
 
 ---
 
 ## 7. Configuration
 
-All settings come from environment variables (`.env` on the Pi, `.env.example` in the repo).
+All settings come from environment variables (`/etc/onkoes.env` on the laptop, `.env.example` in the repo).
 
 | Variable | Example | Used by |
 |---|---|---|
+| `LISTEN_ADDR` | `0.0.0.0:8080` | server |
+| `DATABASE_URL` | `sqlite://data/onkoes.db` | server |
 | `TZ` | `America/Mexico_City` | everything time-related |
 | `CALENDAR_ICS_URLS` | `https://…/basic.ics,https://…` | calendar sync |
 | `DAY_START` / `DAY_END` | `06:00` / `23:00` | timeline range |
 | `ADMIN_PIN` | — | `/admin` login |
 | `SESSION_SECRET` | — | signing the admin cookie |
-| `ANTHROPIC_API_KEY` | — | card generation (server only) |
+| `ANTHROPIC_API_KEY` | — | card generation, day review (server only) |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | card generation, day review |
 | `DAY_REVIEW_AT` | `22:00` | end-of-day review |
 | `STUDY_ROTATE_MIN` / `STUDY_REVEAL_SEC` / `STUDY_NEW_PER_DAY` | `10` / `20` / `10` | study rotation |
-| `TV_ON` / `TV_OFF` | `06:30` / `23:00` | CEC schedule |
+| `TV_IR_URL` | `http://onkoes-ir.local` | TV power task |
+| `TV_IR_TOKEN` | — | TV power task (shared with the ESP32) |
+| `TV_ON` / `TV_OFF` | `06:30` / `23:00` | TV power task |
+| `TV_INPUT` | `2` | HDMI input the laptop is on |
 
-Secrets never go in the repo or in the `/tv` payload.
+The ESP32's Wi-Fi credentials and token live in a config file in `firmware/` that isn't committed. Secrets never go in the repo or in any `/tv` response.
 
 ---
 
 ## 8. Deployment and operations
 
-- **Server:** systemd unit runs `next start` on port 3000, restarts on failure.
-- **Display:** Chromium autostarts in kiosk mode on `http://localhost:3000/tv`. Screen blanking off, cursor hidden.
-- **Deploy:** `./scripts/deploy.sh` → SSH over Tailscale → `git pull`, `npm ci`, `build`, back up DB, migrate, restart.
-- **Backups:** nightly `sqlite3 .backup`, keep 14, copy off the Pi (#16). Restore steps go here once written.
-- **Security:** the Pi is only reachable on the LAN and Tailscale. `/tv` is read-only, everything else needs the PIN cookie.
+- **Server:** systemd unit runs `/opt/onkoes/onkoes` on port 8080, restarts on failure. Migrations run at startup.
+- **Display:** systemd starts `cage -- cog http://localhost:8080/tv` on boot. Cursor hidden, screen blanking off.
+- **TV power:** the server's TV power task tells the ESP32 to send IR codes (on → laptop input, off). The Samsung On/Off Timer stays set as the fallback. The laptop stays on 24/7.
+- **ESP32:** firmware built and flashed from the Mac with `espflash`. Powered from the laptop's USB, placed with a clear line of sight to the TV's IR sensor.
+- **Build:** GitHub Actions runs fmt, clippy and tests on every PR and builds the release binary on main. Nothing compiles on the laptop.
+- **Deploy:** `./scripts/deploy.sh` → download the latest main binary → copy over Tailscale → back up the DB → swap the binary → restart. The previous binary stays for rollback.
+- **Backups:** nightly `sqlite3 .backup`, keep 14, copy off the laptop (#16). Restore steps go here once written.
+- **Laptop care:** lid-closed operation, battery checked for swelling, fan kept clean.
+- **Security:** the laptop is only reachable on the LAN and Tailscale. `/tv` is read-only, everything else needs the PIN cookie.
 
 ---
 
@@ -281,13 +304,13 @@ Milestones are phases. Each epic is a parent issue with sub-issues. Live status:
 
 | Milestone | Outcome | Epics |
 |---|---|---|
-| **M0 · Foundations** | TV shows a page from the Pi on boot. Repo, CI and deploy work. | [#3 TV + Pi kiosk](https://github.com/DereckAn/onkoes/issues/3), [#4 App skeleton, CI, deploy](https://github.com/DereckAn/onkoes/issues/4), [#2 This document](https://github.com/DereckAn/onkoes/issues/2) |
+| **M0 · Foundations** | TV shows the page from the laptop on its own schedule. Repo, CI and deploy work. | [#3 TV + kiosk laptop](https://github.com/DereckAn/onkoes/issues/3), [#4 App skeleton, CI, deploy](https://github.com/DereckAn/onkoes/issues/4), [#2 This document](https://github.com/DereckAn/onkoes/issues/2), [#42 Rust + Taichi switch](https://github.com/DereckAn/onkoes/issues/42) |
 | **M1 · Day view MVP** | Clock, hour-by-hour timeline from my calendar, now/next. | [#5 TV day view](https://github.com/DereckAn/onkoes/issues/5) |
 | **M2 · Tasks, routine & daily review** | Tasks from my phone, projects, "doing now" timer, backups, weekly routine blocks, notes on what I did, end-of-day review. | [#6 Tasks and projects](https://github.com/DereckAn/onkoes/issues/6), [#35 Routine blocks and daily review](https://github.com/DereckAn/onkoes/issues/35), [#34 Design update](https://github.com/DereckAn/onkoes/issues/34) |
 | **M3 · Study & recall** | Spaced-repetition questions on the TV, generated from my notes. | [#7 Study questions](https://github.com/DereckAn/onkoes/issues/7) |
-| **M4 · Polish** | TV remote control, night mode, TV on/off schedule. | [#8 TV remote and polish](https://github.com/DereckAn/onkoes/issues/8) |
+| **M4 · Polish** | Remote control, night mode, ESP32 turns the TV on/off. | [#8 Remote and polish](https://github.com/DereckAn/onkoes/issues/8), ESP32 issues #44–#46 under [#3 TV + kiosk laptop](https://github.com/DereckAn/onkoes/issues/3) |
 
-**Suggested order:** #9 (buy hardware) → while it ships, #13 → #14 → #17 → #18 on the laptop → when the Pi arrives #10 → #11 → #15 → rest of M1 → M2 → M3 → M4.
+**Suggested order:** #9 (check TV + laptop, get the cable) → #13 → #14 → #17 → #18 on the Mac → #10 → #11 → #12 → #15 → rest of M1 → M2 → M3 → M4. The ESP32 (#44 → #45 → #46) can move earlier any time: the TV timer covers on/off until then.
 
 ---
 
@@ -297,6 +320,15 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-05 | TV on/off and input by an ESP32 + IR LED driven by the server (supersedes the TV timer as the main switch; the timer stays as fallback) | The server knows my schedule; IR works without HDMI-CEC; Rust firmware is more practice | #42 |
+| 2026-12-05 | No local LLM; use the Claude API | 4 GB RAM; Claude costs ~$1–3/month here; Ollama on my Mac later if wanted | #42 |
+| 2026-12-05 | GPUI not used | Needs Vulkan; the Intel HD 4000 only has incomplete Vulkan 1.0 on Linux | #42 |
+| 2026-12-05 | rs-fsrs for spaced repetition (supersedes ts-fsrs) | Same FSRS algorithm, in Rust | #42 |
+| 2026-12-05 | Kiosk: Debian + cage + cog (supersedes Chromium kiosk on Raspberry Pi OS) | Much lighter than a desktop + Chromium on 4 GB | #42 |
+| 2026-12-05 | Stack: one Rust binary, axum + sqlx/SQLite + askama + htmx (supersedes Next.js + Drizzle) | Next.js too heavy for 4 GB; Rust is what I'm studying; one small binary | #42 |
+| 2026-12-05 | TV on/off with the Samsung's built-in On/Off Timer (supersedes HDMI-CEC) | Laptops have no HDMI-CEC; $0 and no code | #42 |
+| 2026-12-05 | Hardware: ASUS Taichi 21 drives the TV; Raspberry Pi 5 4 GB is the fallback (supersedes Raspberry Pi 5) | Already owned; runs everything except a local LLM | #42 |
+| 2026-12-05 | Replacing the TV's firmware ruled out | No known root for the non-smart C5000; 2010 chip too weak; risk of bricking | #42 |
 | 2026-12-05 | End-of-day review: stats always, Claude summary on top | I want to see if I'm learning/advancing or wasting time; stats alone don't say what I learned | #34 |
 | 2026-12-05 | Routine = weekly template of fixed-time blocks, not auto-scheduled | Predictable and simple; blocks can link to a project or study topic | #34 |
 | 2026-12-05 | Study cards always rotate, even during events | My choice | #34 |
@@ -307,7 +339,7 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 | 2026-12-05 | Calendars via ICS feeds, read-only | Works with Google/iCloud/Outlook, no OAuth | #2 |
 | 2026-12-05 | ts-fsrs for spaced repetition | Proven algorithm, don't reinvent | #2 |
 | 2026-12-05 | Poll every 30 s instead of websockets/SSE | Simplest thing that works for one screen; revisit in #31 | #2 |
-| — | TV inputs: _fill in from #9_ (HDMI? CEC name? resolution?) | | #9 |
+| 2026-12-05 | TV: Samsung UN55C5000 (2010, 55" 1080p LCD). PC IN (VGA), component, LAN; HDMI on the side panel to confirm in #9 | From the TV's labels | #9 |
 
 ## 11. Open questions
 
