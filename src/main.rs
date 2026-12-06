@@ -1,3 +1,5 @@
+mod tv;
+
 use std::{env, str::FromStr};
 
 use askama::Template;
@@ -12,24 +14,31 @@ use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-
-#[derive(Template)]
-#[template(path = "tv.html")]
-struct TvPage;
+use tv::{DayRange, TvPage};
 
 #[derive(Template)]
 #[template(path = "admin.html")]
 struct AdminPage;
 
+#[derive(Clone)]
+struct AppState {
+    pool: SqlitePool,
+    day: DayRange,
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    env::var(key).unwrap_or_else(|_| default.into())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let addr = env::var("LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let db_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://data/calendar.db".into());
+    let addr = env_or("LISTEN_ADDR", "0.0.0.0:8080");
+    let day = DayRange::parse(&env_or("DAY_START", "06:00"), &env_or("DAY_END", "23:00"))?;
+    let pool = connect(&env_or("DATABASE_URL", "sqlite://data/calendar.db")).await?;
 
-    let pool = connect(&db_url).await?;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("calenDAr listening on http://{addr}");
-    axum::serve(listener, app(pool)).await?;
+    axum::serve(listener, app(AppState { pool, day })).await?;
     Ok(())
 }
 
@@ -48,9 +57,12 @@ async fn connect(url: &str) -> Result<SqlitePool, Box<dyn std::error::Error>> {
     Ok(pool)
 }
 
-fn app(pool: SqlitePool) -> Router {
+fn app(state: AppState) -> Router {
     Router::new()
-        .route("/tv", get(|| page(TvPage)))
+        .route(
+            "/tv",
+            get(|State(s): State<AppState>| page(TvPage::new(s.day))),
+        )
         .route("/admin", get(|| page(AdminPage)))
         .route("/api/health", get(health))
         // Embedded so the deploy stays a single binary.
@@ -63,7 +75,7 @@ fn app(pool: SqlitePool) -> Router {
                 )
             }),
         )
-        .with_state(pool)
+        .with_state(state)
 }
 
 async fn page(t: impl Template) -> Response {
@@ -73,8 +85,8 @@ async fn page(t: impl Template) -> Response {
     }
 }
 
-async fn health(State(pool): State<SqlitePool>) -> (StatusCode, &'static str) {
-    match sqlx::query("SELECT 1").execute(&pool).await {
+async fn health(State(s): State<AppState>) -> (StatusCode, &'static str) {
+    match sqlx::query("SELECT 1").execute(&s.pool).await {
         Ok(_) => (StatusCode::OK, "ok"),
         Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "db unavailable"),
     }
@@ -90,7 +102,8 @@ mod tests {
 
     async fn get_body(path: &str) -> (StatusCode, String) {
         let pool = connect("sqlite::memory:").await.unwrap();
-        let res = app(pool)
+        let day = DayRange::parse("06:00", "23:00").unwrap();
+        let res = app(AppState { pool, day })
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -106,6 +119,8 @@ mod tests {
         let (status, tv) = get_body("/tv").await;
         assert_eq!(status, StatusCode::OK);
         assert!(tv.contains("/static/app.css"));
+        assert!(tv.contains(r#"data-start="360" data-end="1380""#));
+        assert!(tv.contains("06:00") && tv.contains("23:00"));
 
         let (status, admin) = get_body("/admin").await;
         assert_eq!(status, StatusCode::OK);

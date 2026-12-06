@@ -2,8 +2,48 @@
 {% block title %}calenDAr · TV{% endblock %}
 {% block body_class %}tv{% endblock %}
 {% block content %}
-<main>
-  <h1>calenDAr</h1>
-  <p>TV screen. Clock and timeline come in #17.</p>
+<main class="tv-grid">
+  <section class="timeline" id="timeline" data-start="{{ day.start }}" data-end="{{ day.end }}" aria-label="Today">
+    {% for h in hours %}
+    <div class="hour" style="top: {{ "{:.3}"|format(h.top_pct) }}%"><span>{{ h.label }}</span></div>
+    {% endfor %}
+    <div class="now-line" id="now-line" hidden></div>
+  </section>
+
+  <header class="clock-box">
+    <div class="clock" id="clock">--:--</div>
+    <div class="date" id="date"></div>
+  </header>
+
+  <section class="slot now-next">
+    <div><h2>Now</h2><p class="empty">Free time</p></div>
+    <div><h2>Next</h2><p class="empty">Nothing scheduled</p></div>
+  </section>
+  <section class="slot tasks"><h2>Tasks</h2><p class="empty">No tasks yet</p></section>
+  <section class="slot projects"><h2>Projects</h2><p class="empty">No projects yet</p></section>
+  <section class="slot study"><h2>Study</h2><p class="empty">No cards due</p></section>
 </main>
+<script>
+  // Clock, date and the red "now" line, from the laptop's own clock.
+  (() => {
+    const $ = (id) => document.getElementById(id);
+    const timeline = $("timeline");
+    const start = Number(timeline.dataset.start);
+    const end = Number(timeline.dataset.end);
+    const pad = (n) => String(n).padStart(2, "0");
+
+    function tick() {
+      const now = new Date();
+      $("clock").textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
+      $("date").textContent = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+      const minute = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+      const line = $("now-line");
+      line.hidden = minute < start || minute > end;
+      line.style.top = ((minute - start) / (end - start)) * 100 + "%";
+    }
+
+    tick();
+    setInterval(tick, 1000);
+  })();
+</script>
 {% endblock %}

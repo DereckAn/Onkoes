@@ -1,8 +1,11 @@
 :root {
   color-scheme: dark;
   --bg: #0b0d10;
+  --panel: #15181d;
+  --line: #2a2f36;
   --fg: #e8eaed;
   --muted: #9aa0a6;
+  --now: #ff453a;
 }
 
 * { box-sizing: border-box; }
@@ -18,10 +21,104 @@ body {
 main { padding: 1.5rem; }
 p { color: var(--muted); }
 
-/* TV: 10-foot UI. 5% safe margins for overscan, nothing under ~28px. */
+/* ---------- TV: 10-foot UI ----------
+   Sizes are in vh so 1080p and 720p look the same on the TV.
+   1em = 3vh = 32px at 1080p; nothing is smaller than 1em. */
 .tv {
-  font-size: 32px;
+  font-size: 3vh;
+  height: 100vh;
   overflow: hidden;
+  font-variant-numeric: tabular-nums;
 }
-.tv main { padding: 5vh 5vw; }
-.tv h1 { font-size: 4em; margin: 0; }
+
+.tv h2 {
+  margin: 0 0 0.3em;
+  font-size: 1em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tv p { margin: 0; font-size: 1.15em; }
+.tv .empty { color: var(--muted); }
+
+.tv-grid {
+  height: 100vh;
+  padding: 5vh 5vw; /* overscan safe area */
+  display: grid;
+  gap: 2.5vh 2vw;
+  grid-template-columns: 34fr 33fr 33fr;
+  grid-template-rows: auto auto 1fr auto;
+  grid-template-areas:
+    "timeline clock    clock"
+    "timeline nownext  nownext"
+    "timeline tasks    projects"
+    "timeline study    study";
+}
+
+/* Timeline: hour lines positioned by the server, red line by the clock script. */
+.timeline {
+  grid-area: timeline;
+  position: relative;
+  margin: 0.6em 0; /* room for the first and last labels */
+}
+
+.hour {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  transform: translateY(-50%);
+  color: var(--muted);
+}
+
+.hour::after {
+  content: "";
+  flex: 1;
+  border-top: 0.15vh solid var(--line);
+}
+
+.now-line {
+  position: absolute;
+  left: 3.1em;
+  right: 0;
+  height: 0.4vh;
+  background: var(--now);
+  transform: translateY(-50%);
+}
+
+.now-line::before {
+  content: "";
+  position: absolute;
+  left: -0.4em;
+  top: 50%;
+  width: 0.8em;
+  height: 0.8em;
+  border-radius: 50%;
+  background: var(--now);
+  transform: translateY(-50%);
+}
+
+.clock-box { grid-area: clock; }
+.clock { font-size: 6em; font-weight: 600; line-height: 1; }
+.date { font-size: 1.6em; color: var(--muted); margin-top: 0.2em; }
+
+.slot {
+  background: var(--panel);
+  border-radius: 1.2vh;
+  padding: 2vh 1.5vw;
+}
+
+.now-next {
+  grid-area: nownext;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2vw;
+}
+
+.tasks { grid-area: tasks; }
+.projects { grid-area: projects; }
+.study { grid-area: study; }

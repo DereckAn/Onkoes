@@ -70,7 +70,7 @@ flowchart LR
 
 | Piece | Job |
 |---|---|
-| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. htmx refreshes its panels from `/tv/panels` every 30 s. |
+| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Clock, date and the red now-line run from the laptop's clock in a small inline script; htmx refreshes the data panels from `/tv/panels` every 30 s. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
 | **/admin** | Phone pages behind a PIN. Edit tasks, projects, routine, topics, cards. Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
 | **/api** | Write routes for the phone (admin cookie required) and `/api/health`. |
 | **Sync task** | Background tokio task. Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
@@ -108,7 +108,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today (#13):** everything is in `src/main.rs`: env config, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and one router test. Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file. htmx gets vendored into `static/` when the first page needs it (#20).
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page and the timeline's hour range (`DAY_START` / `DAY_END` parsing and hour positions, with tests). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file. htmx gets vendored into `static/` when the first page needs it (#20).
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -117,7 +117,7 @@ Cargo.toml
 src/
   main.rs            # config, migrations, start server + background tasks
   db.rs              # sqlx pool + queries
-  routes/tv.rs       # /tv, /tv/panels
+  tv.rs              # /tv page, timeline range; /tv/panels later
   routes/admin.rs    # phone pages + write routes (PIN cookie)
   calendar.rs        # ICS fetch, parse, store
   routine.rs         # today's blocks from the weekly routine
@@ -320,6 +320,7 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-06 | TV clock and timeline in 24-hour format; clock runs in the browser from the laptop's time | Compact and unambiguous from across the room; no server round trip each minute | #17 |
 | 2026-12-06 | Project renamed Onkoes → **calenDAr**; lowercase `calendar` for the binary, package, paths and hostnames | calenDAr is the real name; lowercase is the norm for Linux commands and Cargo packages | #51 |
 | 2026-12-05 | Taichi runs on AC; its dead battery will be replaced | Battery no longer holds a charge; a new one gives backup during power cuts | #47 |
 | 2026-12-05 | TV's built-in timer not used (supersedes the timer rows); the ESP32 is the only automatic switch, by hand until then | My choice | #47 |
