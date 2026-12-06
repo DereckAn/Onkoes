@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+      # main only: the x86_64 Linux binary the laptop runs (#15 deploys it).
+      - if: github.event_name == 'push'
+        run: cargo build --release
+
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: onkoes-x86_64-linux
+          path: target/release/onkoes
+          retention-days: 30
