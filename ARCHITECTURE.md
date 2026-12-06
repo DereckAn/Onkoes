@@ -1,6 +1,6 @@
-# Onkoes — Architecture
+# calenDAr — Architecture
 
-Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calendar, my daily routine blocks (Rust, piano, reading, projects, gym, games), my tasks and projects, what I'm doing right now, and questions about what I'm studying, scheduled so I remember them. At night it reviews the day: what I did and learned in each block, and whether I'm advancing or wasting time. Think Skylight Calendar, plus tasks, time tracking, spaced repetition and a daily review.
+calenDAr turns an old TV into a wall dashboard for my day: an hour-by-hour calendar, my daily routine blocks (Rust, piano, reading, projects, gym, games), my tasks and projects, what I'm doing right now, and questions about what I'm studying, scheduled so I remember them. At night it reviews the day: what I did and learned in each block, and whether I'm advancing or wasting time. Think Skylight Calendar, plus tasks, time tracking, spaced repetition and a daily review.
 
 > **Living document.** Change it in the same PR as the code it describes. Status of the work lives on the [Project board](https://github.com/users/DereckAn/projects/10). This file holds the design and the decisions. See [How this document is maintained](#how-this-document-is-maintained).
 
@@ -54,7 +54,7 @@ flowchart LR
   subgraph Home["Home network / Tailscale"]
     subgraph Laptop["ASUS Taichi 21 (Debian)"]
       K["cog kiosk<br/>/tv"] -->|htmx poll every 30 s| S
-      S["onkoes (Rust binary)<br/>/tv, /admin, /api"] --> DB[(SQLite<br/>data/onkoes.db)]
+      S["calendar (Rust binary)<br/>/tv, /admin, /api"] --> DB[(SQLite<br/>data/calendar.db)]
       J["Sync task<br/>every 5 min"] --> DB
       R["Review task<br/>DAY_REVIEW_AT"] --> DB
     end
@@ -130,7 +130,7 @@ templates/           # askama HTML (base.html, tv.html, admin.html today)
 static/              # app.css today; htmx.min.js from #20
 migrations/          # sqlx SQL migrations, embedded and run at startup
 deploy/
-  onkoes.service     # systemd unit for the server
+  calendar.service     # systemd unit for the server
   kiosk.service      # cage + cog on boot
 scripts/deploy.sh    # ship the CI binary to the laptop
 data/                # SQLite file + backups (gitignored)
@@ -260,12 +260,12 @@ Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
 ## 7. Configuration
 
-All settings come from environment variables (`/etc/onkoes.env` on the laptop, `.env.example` in the repo).
+All settings come from environment variables (`/etc/calendar.env` on the laptop, `.env.example` in the repo).
 
 | Variable | Example | Used by |
 |---|---|---|
 | `LISTEN_ADDR` | `0.0.0.0:8080` | server |
-| `DATABASE_URL` | `sqlite://data/onkoes.db` | server |
+| `DATABASE_URL` | `sqlite://data/calendar.db` | server |
 | `TZ` | `America/Mexico_City` | everything time-related |
 | `CALENDAR_ICS_URLS` | `https://…/basic.ics,https://…` | calendar sync |
 | `DAY_START` / `DAY_END` | `06:00` / `23:00` | timeline range |
@@ -275,7 +275,7 @@ All settings come from environment variables (`/etc/onkoes.env` on the laptop, `
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | card generation, day review |
 | `DAY_REVIEW_AT` | `22:00` | end-of-day review |
 | `STUDY_ROTATE_MIN` / `STUDY_REVEAL_SEC` / `STUDY_NEW_PER_DAY` | `10` / `20` / `10` | study rotation |
-| `TV_IR_URL` | `http://onkoes-ir.local` | TV power task |
+| `TV_IR_URL` | `http://calendar-ir.local` | TV power task |
 | `TV_IR_TOKEN` | — | TV power task (shared with the ESP32) |
 | `TV_ON` / `TV_OFF` | `06:30` / `23:00` | TV power task |
 | `TV_INPUT` | `2` | HDMI input the laptop is on |
@@ -286,7 +286,7 @@ The ESP32's Wi-Fi credentials and token live in a config file in `firmware/` tha
 
 ## 8. Deployment and operations
 
-- **Server:** systemd unit runs `/opt/onkoes/onkoes` on port 8080, restarts on failure. Migrations run at startup.
+- **Server:** systemd unit runs `/opt/calendar/calendar` on port 8080, restarts on failure. Migrations run at startup.
 - **Display:** systemd starts `cage -- cog http://localhost:8080/tv` on boot. Cursor hidden, screen blanking off.
 - **TV power:** the server's TV power task tells the ESP32 to send IR codes (on → laptop input, off). No TV-timer fallback; by hand until the ESP32 works. The laptop stays on 24/7.
 - **ESP32:** firmware built and flashed from the Mac with `espflash`. Powered from the laptop's USB, placed with a clear line of sight to the TV's IR sensor.
@@ -304,11 +304,11 @@ Milestones are phases. Each epic is a parent issue with sub-issues. Live status:
 
 | Milestone | Outcome | Epics |
 |---|---|---|
-| **M0 · Foundations** | TV shows the page from the laptop on its own schedule. Repo, CI and deploy work. | [#3 TV + kiosk laptop](https://github.com/DereckAn/onkoes/issues/3), [#4 App skeleton, CI, deploy](https://github.com/DereckAn/onkoes/issues/4), [#2 This document](https://github.com/DereckAn/onkoes/issues/2), [#42 Rust + Taichi switch](https://github.com/DereckAn/onkoes/issues/42) |
-| **M1 · Day view MVP** | Clock, hour-by-hour timeline from my calendar, now/next. | [#5 TV day view](https://github.com/DereckAn/onkoes/issues/5) |
-| **M2 · Tasks, routine & daily review** | Tasks from my phone, projects, "doing now" timer, backups, weekly routine blocks, notes on what I did, end-of-day review. | [#6 Tasks and projects](https://github.com/DereckAn/onkoes/issues/6), [#35 Routine blocks and daily review](https://github.com/DereckAn/onkoes/issues/35), [#34 Design update](https://github.com/DereckAn/onkoes/issues/34) |
-| **M3 · Study & recall** | Spaced-repetition questions on the TV, generated from my notes. | [#7 Study questions](https://github.com/DereckAn/onkoes/issues/7) |
-| **M4 · Polish** | Remote control, night mode, ESP32 turns the TV on/off. | [#8 Remote and polish](https://github.com/DereckAn/onkoes/issues/8), ESP32 issues #44–#46 under [#3 TV + kiosk laptop](https://github.com/DereckAn/onkoes/issues/3) |
+| **M0 · Foundations** | TV shows the page from the laptop on its own schedule. Repo, CI and deploy work. | [#3 TV + kiosk laptop](https://github.com/DereckAn/calenDAr/issues/3), [#4 App skeleton, CI, deploy](https://github.com/DereckAn/calenDAr/issues/4), [#2 This document](https://github.com/DereckAn/calenDAr/issues/2), [#42 Rust + Taichi switch](https://github.com/DereckAn/calenDAr/issues/42) |
+| **M1 · Day view MVP** | Clock, hour-by-hour timeline from my calendar, now/next. | [#5 TV day view](https://github.com/DereckAn/calenDAr/issues/5) |
+| **M2 · Tasks, routine & daily review** | Tasks from my phone, projects, "doing now" timer, backups, weekly routine blocks, notes on what I did, end-of-day review. | [#6 Tasks and projects](https://github.com/DereckAn/calenDAr/issues/6), [#35 Routine blocks and daily review](https://github.com/DereckAn/calenDAr/issues/35), [#34 Design update](https://github.com/DereckAn/calenDAr/issues/34) |
+| **M3 · Study & recall** | Spaced-repetition questions on the TV, generated from my notes. | [#7 Study questions](https://github.com/DereckAn/calenDAr/issues/7) |
+| **M4 · Polish** | Remote control, night mode, ESP32 turns the TV on/off. | [#8 Remote and polish](https://github.com/DereckAn/calenDAr/issues/8), ESP32 issues #44–#46 under [#3 TV + kiosk laptop](https://github.com/DereckAn/calenDAr/issues/3) |
 
 **Suggested order:** #9 (check TV + laptop, get the cable) → #13 → #14 → #17 → #18 on the Mac → #10 → #11 → #15 → rest of M1 → M2 → M3 → M4. The ESP32 (#44 → #45 → #46) can move earlier any time; until then the TV is switched by hand.
 
@@ -320,6 +320,7 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-06 | Project renamed Onkoes → **calenDAr**; lowercase `calendar` for the binary, package, paths and hostnames | calenDAr is the real name; lowercase is the norm for Linux commands and Cargo packages | #51 |
 | 2026-12-05 | Taichi runs on AC; its dead battery will be replaced | Battery no longer holds a charge; a new one gives backup during power cuts | #47 |
 | 2026-12-05 | TV's built-in timer not used (supersedes the timer rows); the ESP32 is the only automatic switch, by hand until then | My choice | #47 |
 | 2026-12-05 | TV on/off and input by an ESP32 + IR LED driven by the server (supersedes the TV timer as the main switch; the timer stays as fallback) | The server knows my schedule; IR works without HDMI-CEC; Rust firmware is more practice | #42 |

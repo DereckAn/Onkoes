@@ -24,11 +24,11 @@ struct AdminPage;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = env::var("LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let db_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://data/onkoes.db".into());
+    let db_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://data/calendar.db".into());
 
     let pool = connect(&db_url).await?;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("onkoes listening on http://{addr}");
+    println!("calenDAr listening on http://{addr}");
     axum::serve(listener, app(pool)).await?;
     Ok(())
 }
