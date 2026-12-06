@@ -1,6 +1,6 @@
 # Onkoes — Architecture
 
-Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calendar, my tasks and projects, what I'm doing right now, and questions about what I'm studying, scheduled so I remember them. Think Skylight Calendar, plus tasks, focus tracking and spaced repetition.
+Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calendar, my daily routine blocks (Rust, piano, reading, projects, gym, games), my tasks and projects, what I'm doing right now, and questions about what I'm studying, scheduled so I remember them. At night it reviews the day: what I did and learned in each block, and whether I'm advancing or wasting time. Think Skylight Calendar, plus tasks, time tracking, spaced repetition and a daily review.
 
 > **Living document.** Change it in the same PR as the code it describes. Status of the work lives on the [Project board](https://github.com/users/DereckAn/projects/10). This file holds the design and the decisions. See [How this document is maintained](#how-this-document-is-maintained).
 
@@ -55,6 +55,7 @@ flowchart LR
       K["Chromium kiosk<br/>/tv"] -->|poll every 30 s| S
       S["Next.js server<br/>(/tv, /admin, /api)"] --> DB[(SQLite<br/>data/onkoes.db)]
       J["Sync job<br/>every 5 min"] --> DB
+      R["Review job<br/>DAY_REVIEW_AT"] --> DB
       C["cec-client<br/>(TV remote, on/off)"] --> S
     end
     TV["Old TV"] ---|HDMI + CEC| Pi
@@ -62,14 +63,16 @@ flowchart LR
   end
   J -->|ICS| Cal["Google / iCloud / Outlook calendar"]
   S -->|card generation| AI["Claude API"]
+  R -->|day summary| AI
 ```
 
 | Piece | Job |
 |---|---|
-| **/tv** | Read-only display page in the kiosk. Clock, timeline, now/next, tasks, projects, study card. Polls `/api/tv`. |
-| **/admin** | Phone web app behind a PIN. Add/edit tasks, projects, topics, cards. Start/stop "doing now". Rate study cards. |
+| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Polls `/api/tv`. |
+| **/admin** | Phone web app behind a PIN. Edit tasks, projects, routine, topics, cards. Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
 | **/api** | JSON routes. `/api/tv` returns everything the TV needs in one response. Write routes need the admin cookie. |
 | **Sync job** | Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
+| **Review job** | At `DAY_REVIEW_AT` builds the day's stats and asks Claude for the end-of-day review. Stored in `DAILY_REVIEW`. |
 | **SQLite** | Single file database on the Pi. Backed up nightly (#16). |
 | **cec-client** | Turns the TV on/off on a schedule. Forwards TV remote keys to the app. |
 | **Tailscale** | Reach the Pi from the phone/laptop anywhere, without opening router ports. |
@@ -108,7 +111,9 @@ lib/
   db/schema.ts           # Drizzle tables
   calendar.ts            # ICS fetch + parse + store
   srs.ts                 # ts-fsrs wrapper, due queue
-  claude.ts              # card generation
+  routine.ts             # today's blocks from the weekly routine
+  review.ts              # end-of-day stats + summary
+  claude.ts              # card generation, day summary
 deploy/
   onkoes.service         # systemd unit for the server
   kiosk.desktop          # Chromium autostart
@@ -127,6 +132,36 @@ erDiagram
   TASK ||--o{ TIME_ENTRY : logs
   TOPIC ||--o{ CARD : has
   CARD ||--o{ REVIEW_LOG : has
+  PROJECT |o--o{ ROUTINE_BLOCK : "worked on in"
+  TOPIC |o--o{ ROUTINE_BLOCK : "studied in"
+  ROUTINE_BLOCK ||--o{ TIME_ENTRY : logs
+  ROUTINE_BLOCK ||--o{ DAILY_NOTE : "notes on"
+  TASK ||--o{ DAILY_NOTE : "notes on"
+  ROUTINE_BLOCK {
+    int id
+    text name
+    text color
+    text weekdays
+    text start_time
+    int duration_min
+    int project_id
+    int topic_id
+    bool active
+  }
+  DAILY_NOTE {
+    int id
+    date date
+    int block_id
+    int task_id
+    text text
+    datetime created_at
+  }
+  DAILY_REVIEW {
+    date date
+    text stats_json
+    text summary_text
+    datetime generated_at
+  }
   PROJECT {
     int id
     text name
@@ -146,6 +181,7 @@ erDiagram
   TIME_ENTRY {
     int id
     int task_id
+    int block_id
     datetime started_at
     datetime ended_at
   }
@@ -180,11 +216,15 @@ erDiagram
   }
 ```
 
-- `TASK.status`: `todo` | `doing` | `done`. At most one `doing` at a time (that's "doing now").
+- `TASK.status`: `todo` | `doing` | `done`.
+- "Doing now" = the one `TIME_ENTRY` with no `ended_at`. It belongs to a task **or** a routine block (exactly one of `task_id` / `block_id`).
+- `ROUTINE_BLOCK` is a weekly template: fixed start time and duration on chosen weekdays (`weekdays` like `mon,tue,wed`). Today's blocks are computed from it, not stored per day. A block can link to one project (several "Projects" blocks are fine) or one study topic.
+- `DAILY_NOTE` is what I write after a block or task: what I did / learned. Skipped blocks have no time entry.
+- `DAILY_REVIEW` is one row per day: the stats used and Claude's summary. Regenerating overwrites it.
 - `EVENT` is a cache of the ICS feeds, rebuilt on each sync. Never edited by hand.
 - `CARD.fsrs_state` holds the ts-fsrs fields (stability, difficulty, reps, lapses, state).
 
-Tables land in #21 (tasks) and #26 (study).
+Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
 ---
 
@@ -194,7 +234,11 @@ Tables land in #21 (tasks) and #26 (study).
 
 **Calendar sync.** Every 5 min: fetch each `CALENDAR_ICS_URLS` entry → expand recurring events for today ± 1 day → replace rows in `EVENT`. A failed fetch keeps the old rows.
 
-**Study review.** Pick the next due card (overdue first, then new up to the daily limit) → TV shows the question → reveals the answer after N s → I rate it on the phone (or TV remote) → ts-fsrs computes the next due date → `REVIEW_LOG` row → TV moves on.
+**Routine block.** Today's blocks come from `ROUTINE_BLOCK` for this weekday and are drawn on the timeline beside calendar events → I tap Start on the phone (opens a `TIME_ENTRY`) → TV shows it as "doing now" with a timer → I stop it, or its time ends → the phone asks "What did you do / learn?" → `DAILY_NOTE`.
+
+**End-of-day review.** At `DAY_REVIEW_AT` the review job collects, per block and task: planned vs actual minutes, skipped blocks, notes, tasks done, and for study blocks the cards reviewed and retention for their topic → sends that to Claude → gets one line per block plus an honest overall verdict (advancing or wasting time) → `DAILY_REVIEW` → TV shows it for the rest of the evening, `/admin/history` keeps every day. With no API key it still shows the stats.
+
+**Study review.** Cards rotate all day, also during calendar events and routine blocks. Pick the next due card (overdue first, then new up to the daily limit) → TV shows the question → reveals the answer after N s → I rate it on the phone (or TV remote) → ts-fsrs computes the next due date → `REVIEW_LOG` row → TV moves on.
 
 **Card generation.** Paste notes in `/admin` → server calls Claude for Q/A drafts as JSON → I approve/edit each → only approved cards are saved.
 
@@ -212,7 +256,8 @@ All settings come from environment variables (`.env` on the Pi, `.env.example` i
 | `ADMIN_PIN` | — | `/admin` login |
 | `SESSION_SECRET` | — | signing the admin cookie |
 | `ANTHROPIC_API_KEY` | — | card generation (server only) |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | card generation |
+| `ANTHROPIC_MODEL` | `claude-opus-5-5` | card generation, day review |
+| `DAY_REVIEW_AT` | `22:00` | end-of-day review |
 | `STUDY_ROTATE_MIN` / `STUDY_REVEAL_SEC` / `STUDY_NEW_PER_DAY` | `10` / `20` / `10` | study rotation |
 | `TV_ON` / `TV_OFF` | `06:30` / `23:00` | CEC schedule |
 
@@ -238,7 +283,7 @@ Milestones are phases. Each epic is a parent issue with sub-issues. Live status:
 |---|---|---|
 | **M0 · Foundations** | TV shows a page from the Pi on boot. Repo, CI and deploy work. | [#3 TV + Pi kiosk](https://github.com/DereckAn/onkoes/issues/3), [#4 App skeleton, CI, deploy](https://github.com/DereckAn/onkoes/issues/4), [#2 This document](https://github.com/DereckAn/onkoes/issues/2) |
 | **M1 · Day view MVP** | Clock, hour-by-hour timeline from my calendar, now/next. | [#5 TV day view](https://github.com/DereckAn/onkoes/issues/5) |
-| **M2 · Tasks & projects** | Tasks from my phone, projects, "doing now" timer, backups. | [#6 Tasks and projects](https://github.com/DereckAn/onkoes/issues/6) |
+| **M2 · Tasks, routine & daily review** | Tasks from my phone, projects, "doing now" timer, backups, weekly routine blocks, notes on what I did, end-of-day review. | [#6 Tasks and projects](https://github.com/DereckAn/onkoes/issues/6), [#35 Routine blocks and daily review](https://github.com/DereckAn/onkoes/issues/35), [#34 Design update](https://github.com/DereckAn/onkoes/issues/34) |
 | **M3 · Study & recall** | Spaced-repetition questions on the TV, generated from my notes. | [#7 Study questions](https://github.com/DereckAn/onkoes/issues/7) |
 | **M4 · Polish** | TV remote control, night mode, TV on/off schedule. | [#8 TV remote and polish](https://github.com/DereckAn/onkoes/issues/8) |
 
@@ -252,6 +297,11 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-05 | End-of-day review: stats always, Claude summary on top | I want to see if I'm learning/advancing or wasting time; stats alone don't say what I learned | #34 |
+| 2026-12-05 | Routine = weekly template of fixed-time blocks, not auto-scheduled | Predictable and simple; blocks can link to a project or study topic | #34 |
+| 2026-12-05 | Study cards always rotate, even during events | My choice | #34 |
+| 2026-12-05 | UI in English | My choice | #34 |
+| 2026-12-05 | Build my own task editor (no Todoist/Notion sync) | My choice; keeps tasks, routine and review in one place | #34 |
 | 2026-12-05 | Raspberry Pi 5 + web app in Chromium kiosk | One codebase, hosts server too, HDMI-CEC; hardware stays swappable | #2 |
 | 2026-12-05 | Next.js + SQLite (Drizzle) on the Pi | One project for TV/phone/API; no DB server for a single user | #2 |
 | 2026-12-05 | Calendars via ICS feeds, read-only | Works with Google/iCloud/Outlook, no OAuth | #2 |
@@ -261,9 +311,8 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 ## 11. Open questions
 
-- Where do my tasks live today? If they're in Todoist, Notion, Apple Reminders or GitHub, sync from there instead of building task editing (#21–#23 would shrink).
-- UI language: English, Spanish or both?
-- Should the study card pause during calendar events, or always rotate?
+- Should "Projects" blocks pull my GitHub commits for the day as extra evidence in the review?
+- Weekly/monthly trend of the reviews (hours per block, streaks): wait until a few weeks of data exist.
 
 Answering one: record it in the Decisions log and edit the affected issues.
 
