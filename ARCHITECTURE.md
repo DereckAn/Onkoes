@@ -91,8 +91,8 @@ flowchart LR
 | Server | **tokio + axum** | Serves the TV page, the phone pages and the API from one process. Runs background tasks (sync, review). |
 | Pages | **askama** templates + **htmx** + plain CSS | Server-rendered HTML, a tiny vendored JS file, no frontend framework or build step. |
 | DB | **SQLite** via **sqlx** | One user, one box: no database server. Migrations run at startup. A single file is easy to back up. |
-| HTTP client | **reqwest** | Calendar feeds and the Claude API. |
-| Calendar | **ICS feeds** via the `icalendar` + `rrule` crates | Works with Google, iCloud and Outlook through a private URL. No OAuth. Read-only, which is all the TV needs. |
+| HTTP client | **reqwest** (rustls TLS) | Calendar feeds and the Claude API. No OpenSSL to install on the laptop. |
+| Calendar | **ICS feeds** via the `icalendar` crate (parser + recurrence, built on `rrule`) and `chrono-tz` | Works with Google, iCloud and Outlook through a private URL. No OAuth. Read-only, which is all the TV needs. |
 | Spaced repetition | **rs-fsrs** | FSRS, the modern scheduler used by Anki. Don't write our own. |
 | Question generation + day review | **Claude API** over `reqwest` | No official Rust SDK, so plain HTTPS to the Messages API with structured outputs (`output_config.format`). Model set by env, default `claude-opus-5-5`. |
 | Tests | `cargo test` | Built in. |
@@ -108,7 +108,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page and the timeline's hour range (`DAY_START` / `DAY_END` parsing and hour positions, with tests). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file. htmx gets vendored into `static/` when the first page needs it (#20).
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `migrations/0001_events.sql` creates the `events` cache; `tests/fixtures/sample.ics` is the test calendar. Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file. htmx gets vendored into `static/` when the first page needs it (#20).
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -119,7 +119,7 @@ src/
   db.rs              # sqlx pool + queries
   tv.rs              # /tv page, timeline range; /tv/panels later
   routes/admin.rs    # phone pages + write routes (PIN cookie)
-  calendar.rs        # ICS fetch, parse, store
+  calendar.rs        # ICS fetch, parse + expand, store, today's events
   routine.rs         # today's blocks from the weekly routine
   srs.rs             # rs-fsrs wrapper, due queue
   review.rs          # end-of-day stats + summary
@@ -221,11 +221,11 @@ erDiagram
     datetime reviewed_at
   }
   EVENT {
+    int calendar
     text uid
-    text calendar
     text title
-    datetime start_at
-    datetime end_at
+    int start_at
+    int end_at
     bool all_day
   }
 ```
@@ -235,7 +235,7 @@ erDiagram
 - `ROUTINE_BLOCK` is a weekly template: fixed start time and duration on chosen weekdays (`weekdays` like `mon,tue,wed`). Today's blocks are computed from it, not stored per day. A block can link to one project (several "Projects" blocks are fine) or one study topic.
 - `DAILY_NOTE` is what I write after a block or task: what I did / learned. Skipped blocks have no time entry.
 - `DAILY_REVIEW` is one row per day: the stats used and Claude's summary. Regenerating overwrites it.
-- `EVENT` is a cache of the ICS feeds, rebuilt on each sync. Never edited by hand.
+- `EVENT` is a cache of the ICS feeds (#18), one row per occurrence. `calendar` is the feed's position in `CALENDAR_ICS_URLS`; `start_at` / `end_at` are Unix seconds; all-day events run from local midnight to local midnight. Rebuilt on each sync, never edited by hand.
 - `CARD.fsrs_state` holds the FSRS fields (stability, difficulty, reps, lapses, state).
 
 Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
@@ -246,7 +246,7 @@ Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
 **TV refresh.** Kiosk loads `/tv` → every 30 s htmx requests `/tv/panels` (clock, timeline, now/next, tasks, projects, doing now, study card) and swaps it in. If a request fails, the old panels stay and a "stale since hh:mm" badge appears. Full reload nightly.
 
-**Calendar sync.** Every 5 min: fetch each `CALENDAR_ICS_URLS` entry → expand recurring events for today ± 1 day → replace rows in `EVENT`. A failed fetch keeps the old rows.
+**Calendar sync.** At startup and every 5 min: fetch each `CALENDAR_ICS_URLS` entry → expand recurring events (RRULE, EXDATE, moved/cancelled occurrences via RECURRENCE-ID) for yesterday through tomorrow → replace that feed's rows in `EVENT` in one transaction. A failed fetch keeps the old rows. Unknown time zones (e.g. Outlook's Windows names) and floating times are read as the laptop's local time. Feed URLs are secrets: never logged. The TV page draws today's rows; it picks up new ones when it refreshes (#20).
 
 **Routine block.** Today's blocks come from `ROUTINE_BLOCK` for this weekday and are drawn on the timeline beside calendar events → I tap Start on the phone (opens a `TIME_ENTRY`) → TV shows it as "doing now" with a timer → I stop it, or its time ends → the phone asks "What did you do / learn?" → `DAILY_NOTE`.
 
@@ -320,6 +320,7 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-06 | Events cached as one row per occurrence in Unix seconds; recurrence expanded at sync time for yesterday–tomorrow | The TV only shows today; plain integers make the today query and offline use trivial | #18 |
 | 2026-12-06 | TV clock and timeline in 24-hour format; clock runs in the browser from the laptop's time | Compact and unambiguous from across the room; no server round trip each minute | #17 |
 | 2026-12-06 | Project renamed Onkoes → **calenDAr**; lowercase `calendar` for the binary, package, paths and hostnames | calenDAr is the real name; lowercase is the norm for Linux commands and Cargo packages | #51 |
 | 2026-12-05 | Taichi runs on AC; its dead battery will be replaced | Battery no longer holds a charge; a new one gives backup during power cuts | #47 |

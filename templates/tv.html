@@ -7,12 +7,24 @@
     {% for h in hours %}
     <div class="hour" style="top: {{ "{:.3}"|format(h.top_pct) }}%"><span>{{ h.label }}</span></div>
     {% endfor %}
+    <div class="events">
+      {% for e in events %}
+      <div class="event" style="top: {{ "{:.3}"|format(e.top_pct) }}%; height: {{ "{:.3}"|format(e.height_pct) }}%; left: {{ "{:.3}"|format(e.left_pct) }}%; width: {{ "{:.3}"|format(e.width_pct) }}%">
+        <span class="event-title">{{ e.title }}</span> <span class="event-time">{{ e.time }}</span>
+      </div>
+      {% endfor %}
+    </div>
     <div class="now-line" id="now-line" hidden></div>
   </section>
 
   <header class="clock-box">
     <div class="clock" id="clock">--:--</div>
     <div class="date" id="date"></div>
+    {% if !all_day.is_empty() %}
+    <ul class="all-day">
+      {% for title in all_day %}<li>{{ title }}</li>{% endfor %}
+    </ul>
+    {% endif %}
   </header>
 
   <section class="slot now-next">

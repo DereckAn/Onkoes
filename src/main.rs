@@ -1,3 +1,4 @@
+mod calendar;
 mod tv;
 
 use std::{env, str::FromStr};
@@ -36,6 +37,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let day = DayRange::parse(&env_or("DAY_START", "06:00"), &env_or("DAY_END", "23:00"))?;
     let pool = connect(&env_or("DATABASE_URL", "sqlite://data/calendar.db")).await?;
 
+    let ics_urls: Vec<String> = env_or("CALENDAR_ICS_URLS", "")
+        .split(',')
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .collect();
+    if ics_urls.is_empty() {
+        println!("CALENDAR_ICS_URLS is empty: calendar sync is off");
+    } else {
+        calendar::spawn_sync(pool.clone(), ics_urls);
+    }
+
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("calenDAr listening on http://{addr}");
     axum::serve(listener, app(AppState { pool, day })).await?;
@@ -52,17 +64,19 @@ async fn connect(url: &str) -> Result<SqlitePool, Box<dyn std::error::Error>> {
     {
         std::fs::create_dir_all(dir)?;
     }
-    let pool = SqlitePoolOptions::new().connect_with(opts).await?;
+    // Each connection to an in-memory database is a separate database (tests).
+    let max = if url.contains(":memory:") { 1 } else { 4 };
+    let pool = SqlitePoolOptions::new()
+        .max_connections(max)
+        .connect_with(opts)
+        .await?;
     sqlx::migrate!().run(&pool).await?;
     Ok(pool)
 }
 
 fn app(state: AppState) -> Router {
     Router::new()
-        .route(
-            "/tv",
-            get(|State(s): State<AppState>| page(TvPage::new(s.day))),
-        )
+        .route("/tv", get(tv_page))
         .route("/admin", get(|| page(AdminPage)))
         .route("/api/health", get(health))
         // Embedded so the deploy stays a single binary.
@@ -81,6 +95,13 @@ fn app(state: AppState) -> Router {
 async fn page(t: impl Template) -> Response {
     match t.render() {
         Ok(html) => Html(html).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn tv_page(State(s): State<AppState>) -> Response {
+    match calendar::today(&s.pool).await {
+        Ok(events) => page(TvPage::new(s.day, &events)).await,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
