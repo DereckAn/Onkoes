@@ -22,15 +22,15 @@ Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calenda
 |---|---|---|---|---|
 | Cost | **$0**, already owned (+ ~$8 cable) | ~$160 with parts (Dec 2026 prices) | $0 + $99/yr developer account | ~$285–350 |
 | Runs the server + kiosk | ✅ | ✅ | ❌ needs a native tvOS app **and** a server elsewhere | ✅ |
-| Turns TV on/off (HDMI-CEC) | ❌ → use the TV's timer | ✅ | ✅ | ❌ |
+| Turns TV on/off (HDMI-CEC) | ❌ → ESP32 + IR | ✅ | ✅ | ❌ |
 | Local LLM | ❌ (4 GB) | ❌ (4 GB) | ❌ | ✅ small models |
-| Cons | Fan noise, old battery, ~10–30 W | Cost | Second codebase in Swift | Cost |
+| Cons | Fan noise, dead battery (replacing), ~10–30 W | Cost | Second codebase in Swift | Cost |
 
 ### Decision: laptop shows the dashboard and runs the server, an ESP32 turns the TV on and off
 
 - **Laptop:** shows the dashboard and runs the server. It stays on 24/7, so when the TV wakes up the dashboard is already there. That's what makes it "instant", not the framework.
 - **ESP32 + IR LED:** turns the TV on and off when the server tells it to, and picks the laptop's HDMI input with the remote's input codes (#44–#46). Laptops have no HDMI-CEC, so infrared does the job of the remote.
-- **Until the ESP32 works, and as its fallback:** the Samsung **On Timer** turns the TV on at a set time on the laptop's HDMI input, and the **Off Timer** turns it off (#12).
+- **No TV timer.** The ESP32 is the only automatic switch. Until it works, I turn the TV on and off by hand.
 - **The hardware stays swappable.** The TV only shows a web page from a local server, so a Raspberry Pi or a mini PC can replace the laptop without code changes.
 
 ### Ruled out
@@ -41,7 +41,7 @@ Onkoes turns an old TV into a wall dashboard for my day: an hour-by-hour calenda
 
 ### Before relying on the laptop (#9, #10)
 
-- **Battery:** check for swelling (bulging case, lifted trackpad, lid not closing flat). Swollen → remove or replace before running 24/7.
+- **Battery:** dead. The laptop runs on AC for now; a replacement battery is on the way. Check the old one for swelling (bulging case, lifted trackpad, lid not closing flat) when taking it out. Until the new one is in, a power cut turns the laptop off: look for "power on after AC loss" in the BIOS (#9).
 - **Lid closed:** Linux set to ignore the lid switch; built-in screens off, HDMI only.
 - **Fan:** clean it; it runs all day.
 
@@ -79,7 +79,6 @@ flowchart LR
 | **cage + cog** | Shows `/tv` full screen on boot. Nothing else on screen. |
 | **TV power task** | At `TV_ON` / `TV_OFF` tells the ESP32 to power the TV on (then switch to `TV_INPUT`) or off. /admin has manual buttons. |
 | **ESP32 + IR LED** | Rust firmware with a tiny HTTP API (`/tv/on`, `/tv/off`, `/tv/input/{n}`). Sends the Samsung remote's IR codes. |
-| **TV timer** | The Samsung's own On/Off Timer. Used until the ESP32 works, then kept as the fallback. |
 | **Tailscale** | Reach the laptop from the phone/Mac anywhere, without opening router ports. |
 
 ---
@@ -288,12 +287,12 @@ The ESP32's Wi-Fi credentials and token live in a config file in `firmware/` tha
 
 - **Server:** systemd unit runs `/opt/onkoes/onkoes` on port 8080, restarts on failure. Migrations run at startup.
 - **Display:** systemd starts `cage -- cog http://localhost:8080/tv` on boot. Cursor hidden, screen blanking off.
-- **TV power:** the server's TV power task tells the ESP32 to send IR codes (on → laptop input, off). The Samsung On/Off Timer stays set as the fallback. The laptop stays on 24/7.
+- **TV power:** the server's TV power task tells the ESP32 to send IR codes (on → laptop input, off). No TV-timer fallback; by hand until the ESP32 works. The laptop stays on 24/7.
 - **ESP32:** firmware built and flashed from the Mac with `espflash`. Powered from the laptop's USB, placed with a clear line of sight to the TV's IR sensor.
 - **Build:** GitHub Actions runs fmt, clippy and tests on every PR and builds the release binary on main. Nothing compiles on the laptop.
 - **Deploy:** `./scripts/deploy.sh` → download the latest main binary → copy over Tailscale → back up the DB → swap the binary → restart. The previous binary stays for rollback.
 - **Backups:** nightly `sqlite3 .backup`, keep 14, copy off the laptop (#16). Restore steps go here once written.
-- **Laptop care:** lid-closed operation, battery checked for swelling, fan kept clean.
+- **Laptop care:** lid-closed operation, battery replaced, fan kept clean.
 - **Security:** the laptop is only reachable on the LAN and Tailscale. `/tv` is read-only, everything else needs the PIN cookie.
 
 ---
@@ -310,7 +309,7 @@ Milestones are phases. Each epic is a parent issue with sub-issues. Live status:
 | **M3 · Study & recall** | Spaced-repetition questions on the TV, generated from my notes. | [#7 Study questions](https://github.com/DereckAn/onkoes/issues/7) |
 | **M4 · Polish** | Remote control, night mode, ESP32 turns the TV on/off. | [#8 Remote and polish](https://github.com/DereckAn/onkoes/issues/8), ESP32 issues #44–#46 under [#3 TV + kiosk laptop](https://github.com/DereckAn/onkoes/issues/3) |
 
-**Suggested order:** #9 (check TV + laptop, get the cable) → #13 → #14 → #17 → #18 on the Mac → #10 → #11 → #12 → #15 → rest of M1 → M2 → M3 → M4. The ESP32 (#44 → #45 → #46) can move earlier any time: the TV timer covers on/off until then.
+**Suggested order:** #9 (check TV + laptop, get the cable) → #13 → #14 → #17 → #18 on the Mac → #10 → #11 → #15 → rest of M1 → M2 → M3 → M4. The ESP32 (#44 → #45 → #46) can move earlier any time; until then the TV is switched by hand.
 
 ---
 
@@ -320,6 +319,8 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-05 | Taichi runs on AC; its dead battery will be replaced | Battery no longer holds a charge; a new one gives backup during power cuts | #47 |
+| 2026-12-05 | TV's built-in timer not used (supersedes the timer rows); the ESP32 is the only automatic switch, by hand until then | My choice | #47 |
 | 2026-12-05 | TV on/off and input by an ESP32 + IR LED driven by the server (supersedes the TV timer as the main switch; the timer stays as fallback) | The server knows my schedule; IR works without HDMI-CEC; Rust firmware is more practice | #42 |
 | 2026-12-05 | No local LLM; use the Claude API | 4 GB RAM; Claude costs ~$1–3/month here; Ollama on my Mac later if wanted | #42 |
 | 2026-12-05 | GPUI not used | Needs Vulkan; the Intel HD 4000 only has incomplete Vulkan 1.0 on Linux | #42 |
